@@ -27,9 +27,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         self.server.calls['HEAD'] += 1
-        status = self.server.head_status.popleft() if self.server.head_status else 200
-        self.send_response(status)
-        self.send_header('Content-Length', str(len(self.server.data)))
+        self.send_response(405)
         self.end_headers()
 
     def do_GET(self):
@@ -59,7 +57,6 @@ class RemoteRanges(unittest.TestCase):
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.data = self.archive
         self.server.calls = collections.Counter()
-        self.server.head_status = collections.deque()
         self.server.faults = {}
         self.thread = threading.Thread(target=lambda: self.server.serve_forever(poll_interval=0.01), daemon=True)
         self.thread.start()
@@ -106,13 +103,29 @@ class RemoteRanges(unittest.TestCase):
             self.assertNotIn(0, stream.cache)
             self.assertEqual(self.server.calls['bytes=0-127'], 3)
 
-    def test_retry_head_and_range_probe(self):
-        self.server.head_status.extend((503, 200))
-        self.faults('bytes=0-0', 'short', 'ok')
+    def test_size_probe_uses_only_range_get(self):
         with ipsw.RangeFile(self.url) as stream:
             self.assertEqual(stream.size, len(self.archive))
-        self.assertEqual(self.server.calls['HEAD'], 2)
-        self.assertEqual(self.server.calls['bytes=0-0'], 2)
+        self.assertEqual(self.server.calls, {'bytes=0-0': 1})
+
+    def test_size_probe_retries_transient_error_and_short_body(self):
+        self.faults('bytes=0-0', 503, 'short', 'ok')
+        with ipsw.RangeFile(self.url) as stream:
+            self.assertEqual(stream.size, len(self.archive))
+        self.assertEqual(self.server.calls['bytes=0-0'], 3)
+
+    def test_size_probe_rejects_bad_range_response(self):
+        for fault in ('range', 'length', 200):
+            with self.subTest(fault=fault):
+                self.faults('bytes=0-0', fault)
+                with self.assertRaisesRegex(Error, 'range size probe failed after 1 attempts'):
+                    ipsw.RangeFile(self.url, retries=1)
+
+    def test_size_probe_does_not_retry_forbidden_get(self):
+        self.faults('bytes=0-0', 403)
+        with self.assertRaisesRegex(Error, 'range size probe failed: HTTP 403'):
+            ipsw.RangeFile(self.url)
+        self.assertEqual(self.server.calls['bytes=0-0'], 1)
 
     def test_mismatched_ranges_lengths_and_http_status_are_rejected(self):
         for fault in ('range', 'length', 200):

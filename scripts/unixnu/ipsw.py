@@ -16,6 +16,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import struct
 import subprocess
 import threading
@@ -40,33 +41,28 @@ class RangeFile(io.RawIOBase):
         self.position = 0
         self.cache = {}
         self._prefetch = None
-        self.size = self._request()
-        self._request(0, 0)
+        self.size = self._request(0, 0, discover_size=True)
 
-    def _request(self, start=None, end=None, stop=None):
+    def _request(self, start, end, stop=None, *, discover_size=False):
         """Retry a complete range; truncated bytes never enter the seekable cache."""
-        headers = {'Accept-Encoding': 'identity'}
-        if start is not None:
-            headers['Range'] = f'bytes={start}-{end}'
-        label = 'size query' if start is None else f'bytes {start}-{end}'
+        headers = {'Accept-Encoding': 'identity', 'Range': f'bytes={start}-{end}'}
+        label = 'range size probe' if discover_size else f'bytes {start}-{end}'
         for attempt in range(self.retries):
             if stop is not None and stop.is_set():
                 raise concurrent.futures.CancelledError()
             try:
-                request = urllib.request.Request(self.url, headers=headers, method='HEAD' if start is None else 'GET')
-                with urllib.request.urlopen(request, timeout=30 if stop is not None else 60 if start is None else 120) as response:
-                    if start is None:
-                        try:
-                            size = int(response.headers['Content-Length'])
-                        except (KeyError, TypeError, ValueError) as error:
-                            raise OSError('missing or invalid IPSW Content-Length') from error
-                        if response.status != 200 or size <= 0:
-                            raise OSError('invalid IPSW size response')
-                        return size
+                request = urllib.request.Request(self.url, headers=headers)
+                with urllib.request.urlopen(request, timeout=30 if stop is not None else 60 if discover_size else 120) as response:
                     expected = end - start + 1
                     if response.status != 206:
                         raise OSError('server did not return HTTP 206 for the requested range')
-                    if response.headers.get('Content-Range') != f'bytes {start}-{end}/{self.size}':
+                    content_range = response.headers.get('Content-Range', '')
+                    if discover_size:
+                        match = re.fullmatch(r'bytes 0-0/([1-9][0-9]{0,19})', content_range)
+                        if not match:
+                            raise OSError('missing or invalid IPSW size in Content-Range')
+                        size = int(match[1])
+                    elif content_range != f'bytes {start}-{end}/{self.size}':
                         raise OSError('Content-Range differs from the requested IPSW range')
                     length = response.headers.get('Content-Length')
                     if length is not None and length != str(expected):
@@ -88,7 +84,7 @@ class RangeFile(io.RawIOBase):
                         data = bytes(data)
                     if len(data) != expected:
                         raise OSError(f'short range response: received {len(data)} of {expected} bytes')
-                    return data
+                    return size if discover_size else data
             except (OSError, http.client.HTTPException) as error:
                 if isinstance(error, urllib.error.HTTPError):
                     error.close()
