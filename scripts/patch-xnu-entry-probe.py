@@ -363,6 +363,7 @@ def main():
     parser.add_argument('--reset-delay', type=int, default=6, help='seconds before the reset')
     parser.add_argument('--reset-after', metavar='SYMBOL', help='place the reset after this call in arm_init instead of stage 3')
     parser.add_argument('--reset-before', action='store_true', help='reset at the call site before invoking SYMBOL (requires --reset-after)')
+    parser.add_argument('--reset-at-function', metavar='SYMBOL', help='reset at the first instruction of SYMBOL instead of stage 3')
     parser.add_argument('--panic-screen', action='store_true', help='draw panic() messages on the screen')
     parser.add_argument('--no-reset', action='store_true', help='no reset probe at all')
     parser.add_argument('--watchdog-wait', action='store_true', help='wait at kernel entry for the firmware watchdog, with a timed PSCI fallback')
@@ -371,6 +372,8 @@ def main():
     args = parser.parse_args()
     if args.reset_before and not args.reset_after:
         raise SystemExit('--reset-before requires --reset-after')
+    if args.reset_at_function and (args.reset_after or args.no_reset or args.panic_screen):
+        raise SystemExit('--reset-at-function needs a dedicated diagnostic payload')
     data = bytearray(args.kernel.read_bytes())
     load_segments(data)
     if args.watchdog_wait:
@@ -432,6 +435,10 @@ _start:
              (MMU_ENABLE_VA, 2, {'target': MMU_ENABLE_VA + 4})]
     if args.no_reset:
         description = 'no reset probe'
+    elif args.reset_at_function:
+        site, _ = function_range(kernel_symbols(args.kernel), args.reset_at_function)
+        sites.append((site, 4, {}))
+        description = f'stage 4 reset at entry of {args.reset_at_function} (at {site:#x})'
     elif args.reset_after:
         symbols = kernel_symbols(args.kernel)
         call_va, callee = find_call(data, symbols, args.function, args.reset_after, args.occurrence)
@@ -443,7 +450,8 @@ _start:
 
     with tempfile.TemporaryDirectory() as tmp:
         for site, stage, symbols in sites:
-            source = RESET_BEFORE if (stage == 4 and args.reset_before) else SOURCES[stage].format(ticks=TIMEBASE * args.reset_delay)
+            source = (RESET_BEFORE if stage == 4 and (args.reset_before or args.reset_at_function)
+                      else SOURCES[stage].format(ticks=TIMEBASE * args.reset_delay))
             code = assemble(source, CAVES[stage], symbols, Path(tmp))
             if len(code) > CAVE_SIZE:
                 raise SystemExit(f'Stage {stage} code is too large')

@@ -190,11 +190,13 @@ def build(ctx, kernel=None):
     payloads.mkdir(parents=True)
     shutil.copyfile(kernel, payloads / 'kernel.macho')
     # The entry probe (stage bars, optional reset) is wanted with either setting; the panic screen is only one part of it.
-    if spec.get('panic_screen') or spec.get('entry_probe_reset_delay'):
+    if spec.get('panic_screen') or spec.get('entry_probe_reset_delay') or spec.get('entry_probe_reset_at_function'):
         probe = (['--reset-delay', str(int(spec['entry_probe_reset_delay']))]
                  if spec.get('entry_probe_reset_delay') else ['--no-reset'])
         screen = ['--panic-screen'] if spec.get('panic_screen') else []
-        if spec.get('entry_probe_reset_delay') and spec.get('entry_probe_reset_after'):
+        if spec.get('entry_probe_reset_at_function'):
+            probe = ['--reset-at-function', spec['entry_probe_reset_at_function']]
+        elif spec.get('entry_probe_reset_delay') and spec.get('entry_probe_reset_after'):
             # Stage 4 in place of stage 3: reset after the Nth call to SYMBOL in FUNCTION.
             probe += ['--reset-after', spec['entry_probe_reset_after'], '--in', spec.get('entry_probe_reset_in', '_arm_init'),
                       '--occurrence', str(int(spec.get('entry_probe_reset_occurrence', 1)))]
