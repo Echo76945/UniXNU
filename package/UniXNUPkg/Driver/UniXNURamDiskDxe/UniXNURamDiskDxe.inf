@@ -16,6 +16,7 @@
   BaseLib
   BaseMemoryLib
   DebugLib
+  DxeServicesTableLib
   FdtLib
   HobLib
   MemoryAllocationLib

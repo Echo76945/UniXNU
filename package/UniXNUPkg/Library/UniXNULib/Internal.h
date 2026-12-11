@@ -311,12 +311,45 @@ typedef struct {
 VOID
 UniXNUConfigLoad (
   IN  EFI_HANDLE  ImageHandle,
+  IN  EFI_HANDLE  PayloadVolume,
   OUT UNIXNU_CONFIG   *Config
+  );
+
+/**
+  Find the payload SimpleFileSystem handle and return it to the config loader.
+**/
+EFI_HANDLE
+EFIAPI
+UniXNUPayloadProbe (
+  VOID
+  );
+
+/**
+  Record and paint a configuration-discovery stage.
+
+  Stage 1 starts config loading, stage 2 receives the payload SFS handle,
+  stage 3 identifies the payload ramdisk, stages 4-8 follow the read path, and
+  stages 9-10 cover TOML parsing and entry discovery.
+**/
+VOID
+EFIAPI
+UniXNUConfigProbe (
+  IN UINTN    Stage,
+  IN BOOLEAN  Success
   );
 
 // ---------------------------------------------------------------------------
 // Volumes and files (Volume.c)
 // ---------------------------------------------------------------------------
+
+typedef enum {
+  UniXNUReadFileHandleProtocol,
+  UniXNUReadFileOpenVolume,
+  UniXNUReadFileOpenPath,
+  UniXNUReadFileGetInfo,
+  UniXNUReadFileRead,
+  UniXNUReadFileStepCount
+} UNIXNU_READ_FILE_STEP;
 
 EFI_STATUS
 UniXNUReadFile (
@@ -324,6 +357,19 @@ UniXNUReadFile (
   IN  CONST CHAR16  *Path,
   OUT VOID          **Buffer,
   OUT UINTN         *Size
+  );
+
+/**
+  Read a file while reporting the exact failing EFI_FILE_PROTOCOL step.
+**/
+EFI_STATUS
+UniXNUReadFileWithProgress (
+  IN  EFI_HANDLE            Volume,
+  IN  CONST CHAR16          *Path,
+  OUT VOID                  **Buffer,
+  OUT UINTN                 *Size,
+  OUT UNIXNU_READ_FILE_STEP *FailureStep OPTIONAL,
+  OUT EFI_STATUS            *FailureStatus OPTIONAL
   );
 
 BOOLEAN

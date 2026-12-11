@@ -57,6 +57,7 @@ UniXNURun (
   UNIXNU_CONFIG        Config;
   UNIXNU_UI            Ui;
   UNIXNU_INJECT_STATS  Stats;
+  EFI_HANDLE            PayloadVolume;
   UINTN            Index;
   BOOLEAN          Countdown;
   UNIXNU_ENTRY         *Entry;
@@ -84,7 +85,9 @@ UniXNURun (
   //
   UniXNUConnectAll ();
 
-  UniXNUConfigLoad (ImageHandle, &Config);
+  PayloadVolume = UniXNUPayloadProbe ();
+
+  UniXNUConfigLoad (ImageHandle, PayloadVolume, &Config);
   UniXNULog (
     "config: %u entries, %u drivers, %u dt patches, %u acpi tables, %u slices, %u kits loaded, %u skipped",
     (UINT32)Config.EntryCount,

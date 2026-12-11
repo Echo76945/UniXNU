@@ -1508,37 +1508,81 @@ STATIC
 BOOLEAN
 TryVolume (
   IN UNIXNU_CONFIG   *Config,
-  IN EFI_HANDLE  Volume
+  IN EFI_HANDLE      Volume,
+  IN BOOLEAN         RamDisk
   )
 {
-  EFI_STATUS  Status;
-  CHAR8       *Text;
-  UINTN       Size;
-  TOML_NODE   *Root;
-  CHAR8       Error[96];
+  EFI_STATUS             Status;
+  UNIXNU_READ_FILE_STEP  FailureStep;
+  EFI_STATUS             FailureStatus;
+  UINTN                  ProbeStage;
+  CHAR8                  *Text;
+  UINTN                  Size;
+  TOML_NODE              *Root;
+  CHAR8                  Error[96];
 
-  Status = UniXNUReadFile (Volume, (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath), (VOID **)&Text, &Size);
+  FailureStep   = UniXNUReadFileStepCount;
+  FailureStatus = EFI_SUCCESS;
+  Status        = UniXNUReadFileWithProgress (
+                    Volume,
+                    (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath),
+                    (VOID **)&Text,
+                    &Size,
+                    &FailureStep,
+                    &FailureStatus
+                    );
   if (EFI_ERROR (Status)) {
+    if (RamDisk && (FailureStep < UniXNUReadFileStepCount)) {
+      ProbeStage = 4 + (UINTN)FailureStep;
+      UniXNUConfigProbe (ProbeStage, FALSE);
+      if (Config->Notice[0] == '\0') {
+        AsciiSPrint (
+          Config->Notice,
+          sizeof (Config->Notice),
+          "config read %u/10: %r",
+          (UINT32)ProbeStage,
+          FailureStatus
+          );
+      }
+    }
+
     return FALSE;
+  }
+
+  if (RamDisk) {
+    UniXNUConfigProbe (8, TRUE);
   }
 
   Config->Volume = Volume;
   Status         = TomlParse (Text, Size, &Root, Error, sizeof (Error));
   FreePool (Text);
   if (EFI_ERROR (Status)) {
+    if (RamDisk) {
+      UniXNUConfigProbe (9, FALSE);
+    }
+
     ConfigError (Config, "unixnu.toml %a", Error);
     return FALSE;
+  }
+
+  if (RamDisk) {
+    UniXNUConfigProbe (9, TRUE);
   }
 
   UniXNULog ("config: loaded %s", (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath));
   ApplyRoot (Config, Root);
   TomlFree (Root);
+  if (RamDisk) {
+    UniXNUConfigProbe (10, Config->EntryCount != 0);
+  }
+
   return TRUE;
 }
 
 VOID
 UniXNUConfigLoad (
   IN  EFI_HANDLE  ImageHandle,
+  IN  EFI_HANDLE  PayloadVolume,
   OUT UNIXNU_CONFIG   *Config
   )
 {
@@ -1548,43 +1592,85 @@ UniXNUConfigLoad (
   UINTN                      Count;
   UINTN                      Index;
   BOOLEAN                    Loaded;
+  BOOLEAN                    RamDiskSeen;
   TOML_NODE                  *Root;
   CHAR8                      Error[96];
   CHAR16                     Label[64];
 
   ZeroMem (Config, sizeof (*Config));
   Loaded = FALSE;
+  RamDiskSeen = (PayloadVolume != NULL);
+  UniXNUConfigProbe (1, TRUE);
+
+  //
+  // Use the exact handle returned by the payload probe. Do not enumerate the
+  // protocol database a second time and risk selecting a different snapshot.
+  //
+  if (PayloadVolume != NULL) {
+    UniXNUConfigProbe (2, TRUE);
+    UniXNUConfigProbe (3, TRUE);
+    Loaded = TryVolume (Config, PayloadVolume, TRUE);
+  }
 
   //
   // The volume UniXNU was started from wins; then every other volume.
   //
-  if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Self))) {
-    Loaded = TryVolume (Config, Self->DeviceHandle);
+  if (!Loaded && (Config->Error[0] == '\0') &&
+      !EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Self)) &&
+      ((PayloadVolume == NULL) || (Self->DeviceHandle != PayloadVolume)))
+  {
+    Loaded = TryVolume (Config, Self->DeviceHandle, FALSE);
   }
 
   if (!Loaded && (Config->Error[0] == '\0')) {
     Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
     if (!EFI_ERROR (Status)) {
+      UniXNUConfigProbe (2, TRUE);
       for (Index = 0; Index < Count && !Loaded && Config->Error[0] == '\0'; Index++) {
-        Loaded = TryVolume (Config, Handles[Index]);
+        if (Handles[Index] == PayloadVolume) {
+          continue;
+        }
+
+        Loaded = TryVolume (Config, Handles[Index], FALSE);
       }
 
       FreePool (Handles);
+    } else {
+      UniXNUConfigProbe (2, FALSE);
     }
   }
 
   if (Loaded) {
+    UniXNUConfigProbe (2, TRUE);
+    UniXNUConfigProbe (3, TRUE);
+    UniXNUConfigProbe (8, TRUE);
+    UniXNUConfigProbe (9, TRUE);
+    UniXNUConfigProbe (10, Config->EntryCount != 0);
+    Config->Notice[0] = '\0';
     UnicodeSPrint (Label, sizeof (Label), L"config: %s", (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath));
   } else {
+    if (RamDiskSeen && (Config->Notice[0] == '\0') && (Config->Error[0] == '\0')) {
+      UniXNUPayloadProbeNotice (Config->Notice, sizeof (Config->Notice));
+    } else if (!RamDiskSeen && (Config->Error[0] == '\0')) {
+      UniXNUConfigProbe (3, FALSE);
+      UniXNUPayloadProbeNotice (Config->Notice, sizeof (Config->Notice));
+      if (Config->Notice[0] == '\0') {
+        AsciiStrCpyS (Config->Notice, sizeof (Config->Notice), "payload SFS handle missing");
+      }
+    }
+
     //
     // Built-in fallback. A parse error of a real file is kept in Error so the
     // menu can show it.
     //
-    CHAR8  Saved[sizeof (Config->Error)];
+    CHAR8  SavedError[sizeof (Config->Error)];
+    CHAR8  SavedNotice[sizeof (Config->Notice)];
 
-    CopyMem (Saved, Config->Error, sizeof (Saved));
+    CopyMem (SavedError, Config->Error, sizeof (SavedError));
+    CopyMem (SavedNotice, Config->Notice, sizeof (SavedNotice));
     ZeroMem (Config, sizeof (*Config));
-    CopyMem (Config->Error, Saved, sizeof (Saved));
+    CopyMem (Config->Error, SavedError, sizeof (SavedError));
+    CopyMem (Config->Notice, SavedNotice, sizeof (SavedNotice));
 
     Status = TomlParse (mBuiltinConfig, sizeof (mBuiltinConfig) - 1, &Root, Error, sizeof (Error));
     ASSERT_EFI_ERROR (Status);
@@ -1598,7 +1684,10 @@ UniXNUConfigLoad (
       // Only the actions are left. Say so instead of showing a menu that
       // looks complete.
       //
-      AsciiStrCpyS (Config->Notice, sizeof (Config->Notice), "no boot entry found");
+      if (Config->Notice[0] == '\0') {
+        AsciiStrCpyS (Config->Notice, sizeof (Config->Notice), "no boot entry found");
+      }
+
       UniXNULog ("config: no boot entry found");
     }
 

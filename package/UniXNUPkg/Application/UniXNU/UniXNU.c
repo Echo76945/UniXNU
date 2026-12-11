@@ -28,6 +28,8 @@ UniXNUApplicationEntry (
   UNIXNU_HOST             Host;
   EFI_STATUS                 Status;
 
+  UniXNUHandoffProbe (1);
+
   Host = UniXNUHostApplication;
   if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded)) &&
       (Loaded->LoadOptions != NULL) && (Loaded->LoadOptionsSize >= sizeof (mFirmwareMarker)) &&

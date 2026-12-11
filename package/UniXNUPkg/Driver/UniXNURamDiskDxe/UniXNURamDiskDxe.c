@@ -8,6 +8,7 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
+#include <Library/DxeServicesTableLib.h>
 #include <Library/FdtLib.h>
 #include <Library/HobLib.h>
 #include <Library/MemoryAllocationLib.h>
@@ -223,6 +224,7 @@ PublishInitrd (
   UINT64      Start;
   UINT64      End;
   EFI_HANDLE  Handle;
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR  Descriptor;
 
   Chosen = FdtPathOffset (Fdt, "/chosen");
   if (Chosen < 0) {
@@ -243,6 +245,13 @@ PublishInitrd (
   End   = ReadCells (EndProp, EndLength / 4);
   if (End <= Start) {
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: empty initrd 0x%lx-0x%lx\n", Start, End));
+    return;
+  }
+
+  Status = gDS->GetMemorySpaceDescriptor (Start, &Descriptor);
+  if (EFI_ERROR (Status) || (Descriptor.GcdMemoryType != EfiGcdMemoryTypeReserved) ||
+      (Start < Descriptor.BaseAddress) || (End - Descriptor.BaseAddress > Descriptor.Length)) {
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: refusing unreserved FDT initrd 0x%lx-0x%lx\n", Start, End));
     return;
   }
 
@@ -322,7 +331,11 @@ UniXNURamDiskDxeEntry (
   )
 {
   EFI_HOB_GUID_TYPE  *Hob;
+  UINT64             EntryArgs[3];
   UINT64             Dtb;
+  UINT64             PayloadStart;
+  UINT64             PayloadBytes;
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR  Descriptor;
 
   Hob = GetFirstGuidHob (&mEntryArgHobGuid);
   if (Hob == NULL) {
@@ -330,17 +343,38 @@ UniXNURamDiskDxeEntry (
     return EFI_SUCCESS;
   }
 
-  if (GET_GUID_HOB_DATA_SIZE (Hob) < sizeof (UINT64)) {
+  if (GET_GUID_HOB_DATA_SIZE (Hob) < sizeof (EntryArgs)) {
     return EFI_COMPROMISED_DATA;
   }
 
-  Dtb = ReadUnaligned64 ((CONST UINT64 *)GET_GUID_HOB_DATA (Hob));
+  CopyMem (EntryArgs, GET_GUID_HOB_DATA (Hob), sizeof (EntryArgs));
+  Dtb = EntryArgs[0];
+  PayloadStart = EntryArgs[1];
+  PayloadBytes = EntryArgs[2];
   if ((Dtb == 0) || ((Dtb & 3) != 0) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0)) {
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree\n", Dtb));
     return EFI_SUCCESS;
   }
 
   DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: device tree at 0x%lx, %u bytes\n", Dtb, (UINT32)FdtTotalSize ((VOID *)(UINTN)Dtb)));
+
+  if ((PayloadStart != 0) || (PayloadBytes != 0)) {
+    if ((PayloadStart != 0xA8000000ULL) || (PayloadBytes == 0) ||
+        (PayloadBytes > 64ULL * 1024 * 1024) || ((PayloadStart & 0xFFF) != 0) ||
+        ((PayloadBytes & 0xFFF) != 0) || (PayloadStart > MAX_UINT64 - PayloadBytes)) {
+      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: payload HOB range rejected\n"));
+      return EFI_SUCCESS;
+    }
+    Status = gDS->GetMemorySpaceDescriptor (PayloadStart, &Descriptor);
+    if (EFI_ERROR (Status) || (Descriptor.GcdMemoryType != EfiGcdMemoryTypeReserved) ||
+        (PayloadStart < Descriptor.BaseAddress) ||
+        (PayloadBytes > Descriptor.Length - (PayloadStart - Descriptor.BaseAddress))) {
+      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: payload range is not reserved\n"));
+      return EFI_SUCCESS;
+    }
+    PublishPayload ((VOID *)(UINTN)PayloadStart, (UINTN)PayloadBytes);
+    return EFI_SUCCESS;
+  }
 
   PublishInitrd ((VOID *)(UINTN)Dtb);
   return EFI_SUCCESS;

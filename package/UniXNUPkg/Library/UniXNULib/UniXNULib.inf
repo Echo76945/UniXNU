@@ -19,6 +19,7 @@
   Config.c
   Font.c
   FontOcLike.c
+  HandoffProbe.c
   Inject.c
   Kext.c
   Logo.c
@@ -40,6 +41,7 @@
   DebugLib
   DevicePathLib
   FdtLib
+  HobLib
   MemoryAllocationLib
   PcdLib
   PrintLib
@@ -58,6 +60,7 @@
   gEfiBlockIoProtocolGuid           ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
   gEfiPartitionInfoProtocolGuid     ## SOMETIMES_CONSUMES
   gEfiDevicePathProtocolGuid        ## CONSUMES
+  gEfiDiskIoProtocolGuid            ## SOMETIMES_CONSUMES
   gEfiFirmwareVolume2ProtocolGuid   ## SOMETIMES_CONSUMES
   gEfiGraphicsOutputProtocolGuid    ## SOMETIMES_CONSUMES
   gEfiLoadedImageProtocolGuid       ## CONSUMES

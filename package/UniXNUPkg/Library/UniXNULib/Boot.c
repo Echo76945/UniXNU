@@ -61,6 +61,8 @@ RunXnu (
     return EFI_UNSUPPORTED;
   }
 
+  UniXNUHandoffProbe (3);
+
   if (((Loader->Revision != UNIXNU_LOADER_REVISION_1) &&
        (Loader->Revision != UNIXNU_LOADER_REVISION)) || (Loader->Boot == NULL))
   {
@@ -90,6 +92,7 @@ RunXnu (
   Request.Kexts          = Kexts;
   Request.KextCount      = KextCount;
   UniXNULog ("xnu: handing off %u staged kext(s) to loader", (UINT32)KextCount);
+  UniXNUHandoffProbe (4);
   Status = Loader->Boot (Loader, &Request);
   UniXNUFreeKexts (Kexts, KextCount);
   return Status;
@@ -116,6 +119,7 @@ UniXNUBootEntry (
   VOID                       *FirmwareFdt;
 
   UniXNULog ("boot: entry '%a' (%s)", (Entry->Id != NULL) ? Entry->Id : "?", Entry->Title);
+  UniXNUHandoffProbe (2);
 
   if (Entry->KextConfigError) {
     UniXNULog ("kext: invalid entry configuration; boot refused");

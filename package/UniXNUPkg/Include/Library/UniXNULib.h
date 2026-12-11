@@ -44,4 +44,40 @@ UniXNURun (
   IN UNIXNU_HOST  Host
   );
 
+/**
+  Paint cumulative top-edge handoff blocks for hardware bring-up.
+
+  Stage 1 is the UniXNU application entry, stage 2 is UniXNUBootEntry(),
+  stage 3 is a valid loader protocol, and stage 4 is immediately before
+  Loader->Boot().
+**/
+VOID
+EFIAPI
+UniXNUHandoffProbe (
+  IN UINTN  Stage
+  );
+
+/**
+  Paint cumulative bottom-edge blocks for the payload-discovery chain.
+
+  Stage 1 is the SEC entry-argument HOB, stage 2 is a readable FDT, stage 3 is
+  a non-empty /chosen initrd range, stage 4 is the matched ramdisk BlockIo
+  handles, including partition children whose DevicePath inherits the vendor
+  node, and stage 5 is a successful SimpleFileSystem query on any matching
+  handle. The first uncompleted stage is marked red; later stages remain dark
+  gray.
+**/
+EFI_HANDLE
+EFIAPI
+UniXNUPayloadProbe (
+  VOID
+  );
+
+VOID
+EFIAPI
+UniXNUPayloadProbeNotice (
+  OUT CHAR8  *Notice,
+  IN  UINTN  NoticeSize
+  );
+
 #endif

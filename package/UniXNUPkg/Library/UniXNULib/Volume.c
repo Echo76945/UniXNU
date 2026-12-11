@@ -165,67 +165,131 @@ OpenPath (
 }
 
 STATIC
-EFI_FILE_INFO *
-GetInfo (
-  IN EFI_FILE_PROTOCOL  *File
+EFI_STATUS
+RecordReadFileFailure (
+  IN  EFI_STATUS             Status,
+  IN  UNIXNU_READ_FILE_STEP  Step,
+  OUT UNIXNU_READ_FILE_STEP  *FailureStep OPTIONAL,
+  OUT EFI_STATUS             *FailureStatus OPTIONAL
   )
 {
-  EFI_STATUS     Status;
-  UINTN          Size;
-  EFI_FILE_INFO  *Info;
-
-  Size   = 0;
-  Status = File->GetInfo (File, &gEfiFileInfoGuid, &Size, NULL);
-  if (Status != EFI_BUFFER_TOO_SMALL) {
-    return NULL;
+  if (FailureStep != NULL) {
+    *FailureStep = Step;
   }
 
-  Info = AllocatePool (Size);
-  if (Info == NULL) {
-    return NULL;
+  if (FailureStatus != NULL) {
+    *FailureStatus = Status;
   }
 
-  Status = File->GetInfo (File, &gEfiFileInfoGuid, &Size, Info);
-  if (EFI_ERROR (Status)) {
-    FreePool (Info);
-    return NULL;
-  }
-
-  return Info;
+  return Status;
 }
 
 EFI_STATUS
-UniXNUReadFile (
-  IN  EFI_HANDLE    Volume,
-  IN  CONST CHAR16  *Path,
-  OUT VOID          **Buffer,
-  OUT UINTN         *Size
+UniXNUReadFileWithProgress (
+  IN  EFI_HANDLE             Volume,
+  IN  CONST CHAR16           *Path,
+  OUT VOID                   **Buffer,
+  OUT UINTN                  *Size,
+  OUT UNIXNU_READ_FILE_STEP  *FailureStep OPTIONAL,
+  OUT EFI_STATUS             *FailureStatus OPTIONAL
   )
 {
-  EFI_STATUS         Status;
-  EFI_FILE_PROTOCOL  *File;
-  EFI_FILE_INFO      *Info;
-  UINTN              ReadSize;
-  VOID               *Data;
+  EFI_STATUS                       Status;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Fs;
+  EFI_FILE_PROTOCOL                *Root;
+  EFI_FILE_PROTOCOL                *File;
+  EFI_FILE_INFO                    *Info;
+  UINTN                            InfoSize;
+  UINTN                            ReadSize;
+  VOID                             *Data;
 
   *Buffer = NULL;
   *Size   = 0;
-
-  Status = OpenPath (Volume, Path, &File);
-  if (EFI_ERROR (Status)) {
-    return Status;
+  if (FailureStep != NULL) {
+    *FailureStep = UniXNUReadFileStepCount;
   }
 
-  Info = GetInfo (File);
+  if (FailureStatus != NULL) {
+    *FailureStatus = EFI_SUCCESS;
+  }
+
+  if (Volume == NULL) {
+    return RecordReadFileFailure (
+             EFI_NOT_FOUND,
+             UniXNUReadFileHandleProtocol,
+             FailureStep,
+             FailureStatus
+             );
+  }
+
+  Status = gBS->HandleProtocol (
+                  Volume,
+                  &gEfiSimpleFileSystemProtocolGuid,
+                  (VOID **)&Fs
+                  );
+  if (EFI_ERROR (Status)) {
+    return RecordReadFileFailure (
+             Status,
+             UniXNUReadFileHandleProtocol,
+             FailureStep,
+             FailureStatus
+             );
+  }
+
+  Status = Fs->OpenVolume (Fs, &Root);
+  if (EFI_ERROR (Status)) {
+    return RecordReadFileFailure (
+             Status,
+             UniXNUReadFileOpenVolume,
+             FailureStep,
+             FailureStatus
+             );
+  }
+
+  Status = Root->Open (Root, &File, (CHAR16 *)Path, EFI_FILE_MODE_READ, 0);
+  Root->Close (Root);
+  if (EFI_ERROR (Status)) {
+    return RecordReadFileFailure (
+             Status,
+             UniXNUReadFileOpenPath,
+             FailureStep,
+             FailureStatus
+             );
+  }
+
+  InfoSize = 0;
+  Status   = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, NULL);
+  if (Status != EFI_BUFFER_TOO_SMALL) {
+    File->Close (File);
+    return RecordReadFileFailure (
+             EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR,
+             UniXNUReadFileGetInfo,
+             FailureStep,
+             FailureStatus
+             );
+  }
+
+  Info = AllocatePool (InfoSize);
   if (Info == NULL) {
     File->Close (File);
-    return EFI_DEVICE_ERROR;
+    return RecordReadFileFailure (
+             EFI_OUT_OF_RESOURCES,
+             UniXNUReadFileGetInfo,
+             FailureStep,
+             FailureStatus
+             );
   }
 
-  if ((Info->Attribute & EFI_FILE_DIRECTORY) != 0) {
+  Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
+  if (EFI_ERROR (Status) || ((Info->Attribute & EFI_FILE_DIRECTORY) != 0)) {
     FreePool (Info);
     File->Close (File);
-    return EFI_NOT_FOUND;
+    return RecordReadFileFailure (
+             EFI_ERROR (Status) ? Status : EFI_NOT_FOUND,
+             UniXNUReadFileGetInfo,
+             FailureStep,
+             FailureStatus
+             );
   }
 
   ReadSize = (UINTN)Info->FileSize;
@@ -237,19 +301,40 @@ UniXNUReadFile (
   Data = AllocateZeroPool (ReadSize + 1);
   if (Data == NULL) {
     File->Close (File);
-    return EFI_OUT_OF_RESOURCES;
+    return RecordReadFileFailure (
+             EFI_OUT_OF_RESOURCES,
+             UniXNUReadFileRead,
+             FailureStep,
+             FailureStatus
+             );
   }
 
   Status = File->Read (File, &ReadSize, Data);
   File->Close (File);
   if (EFI_ERROR (Status)) {
     FreePool (Data);
-    return Status;
+    return RecordReadFileFailure (
+             Status,
+             UniXNUReadFileRead,
+             FailureStep,
+             FailureStatus
+             );
   }
 
   *Buffer = Data;
   *Size   = ReadSize;
   return EFI_SUCCESS;
+}
+
+EFI_STATUS
+UniXNUReadFile (
+  IN  EFI_HANDLE    Volume,
+  IN  CONST CHAR16  *Path,
+  OUT VOID          **Buffer,
+  OUT UINTN         *Size
+  )
+{
+  return UniXNUReadFileWithProgress (Volume, Path, Buffer, Size, NULL, NULL);
 }
 
 BOOLEAN
